@@ -1,0 +1,28 @@
+# Optionale lokale Schnellvorschau beider Umgebungen via Docker Compose
+# Starten mit: docker compose up --build -d
+services:
+  workhub-staging:
+    build:
+      context: .
+      args:
+        APP_VERSION: "1.0.0-compose"
+    container_name: workhub-staging
+    ports:
+      - "30080:8080"
+    environment:
+      APP_ENVIRONMENT: "STAGING"
+      APP_VERSION: "1.0.0-compose"
+    restart: unless-stopped
+
+  workhub-production:
+    build:
+      context: .
+      args:
+        APP_VERSION: "1.0.0-compose"
+    container_name: workhub-production
+    ports:
+      - "30081:8080"
+    environment:
+      APP_ENVIRONMENT: "PRODUCTION"
+      APP_VERSION: "1.0.0-compose"
+    restart: unless-stopped

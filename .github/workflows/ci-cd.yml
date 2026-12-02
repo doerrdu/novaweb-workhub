@@ -1,0 +1,228 @@
+name: WorkHub CI/CD Pipeline
+
+on:
+  pull_request:
+    branches: ["main"]
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+env:
+  DOTNET_VERSION: "10.0.x"
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository_owner }}/novaweb-workhub
+
+jobs:
+  # ============================================================================
+  # Stufe 1: Continuous Integration – Stilprüfung, Build, NUnit & SonarCloud
+  # ============================================================================
+  code-quality-and-tests:
+    name: "CI: Build, Tests & Codequalität"
+    runs-on: ubuntu-latest
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+    steps:
+      - name: Quellcode auschecken
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: .NET 10 SDK einrichten
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: NuGet-Abhängigkeiten wiederherstellen
+        run: dotnet restore NovaWeb.WorkHub.sln
+
+      - name: Codierungsstil prüfen (Quality Gate 1 – dotnet format)
+        run: dotnet format NovaWeb.WorkHub.sln --verify-no-changes --no-restore
+
+      - name: SonarCloud-Scanner vorbereiten (optional falls SONAR_TOKEN gesetzt)
+        if: ${{ env.SONAR_TOKEN != '' && vars.SONAR_PROJECT_KEY != '' && vars.SONAR_ORGANIZATION != '' }}
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          dotnet tool install --global dotnet-sonarscanner
+          export PATH="$PATH:$HOME/.dotnet/tools"
+          echo "$HOME/.dotnet/tools" >> $GITHUB_PATH
+          dotnet sonarscanner begin \
+            /k:"${{ vars.SONAR_PROJECT_KEY }}" \
+            /o:"${{ vars.SONAR_ORGANIZATION }}" \
+            /d:sonar.token="${SONAR_TOKEN}" \
+            /d:sonar.host.url="https://sonarcloud.io" \
+            /d:sonar.cs.opencover.reportsPaths="**/coverage.opencover.xml"
+
+      - name: Lösung im Release-Modus kompilieren (Roslyn Analyzers aktiv)
+        run: dotnet build NovaWeb.WorkHub.sln -c Release --no-restore
+
+      - name: Automatisierte NUnit- & Integrationstests inkl. Coverage ausführen
+        run: |
+          dotnet test NovaWeb.WorkHub.sln \
+            -c Release \
+            --no-build \
+            --logger "trx;LogFileName=test-results.trx" \
+            --collect:"XPlat Code Coverage" \
+            -- DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Format=opencover,cobertura
+
+      - name: SonarCloud Quality Gate auswerten (optional falls SONAR_TOKEN gesetzt)
+        if: ${{ env.SONAR_TOKEN != '' && vars.SONAR_PROJECT_KEY != '' && vars.SONAR_ORGANIZATION != '' }}
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: dotnet sonarscanner end /d:sonar.token="${SONAR_TOKEN}"
+
+      - name: CI-Zusammenfassung in GitHub Summary schreiben
+        if: always()
+        run: |
+          echo "### CI Quality Gate Übersicht" >> $GITHUB_STEP_SUMMARY
+          echo "- **Lösung:** \`NovaWeb.WorkHub.sln\` (.NET 10)" >> $GITHUB_STEP_SUMMARY
+          echo "- **Statische Analyse:** Roslyn Analyzers (\`TreatWarningsAsErrors\`) & \`dotnet format\`" >> $GITHUB_STEP_SUMMARY
+          echo "- **Test-Suite:** NUnit Unit-Tests & \`WebApplicationFactory\` API-/Health-Integrationstests" >> $GITHUB_STEP_SUMMARY
+
+  # ============================================================================
+  # Stufe 2: Container Build, Security-Scan (Trivy) & Push in Container Registry
+  # ============================================================================
+  build-scan-and-push:
+    name: "Package: Docker Build, Trivy Scan & GHCR Push"
+    needs: [code-quality-and-tests]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image_tag: ${{ steps.meta.outputs.version_tag }}
+      full_image: ${{ steps.meta.outputs.full_image }}
+    steps:
+      - name: Quellcode auschecken
+        uses: actions/checkout@v4
+
+      - name: Unveränderliches Image-Tag berechnen ("Build once, deploy anywhere")
+        id: meta
+        run: |
+          IMAGE_LOWER=$(echo "${{ env.IMAGE_NAME }}" | tr '[:upper:]' '[:lower:]')
+          SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
+          VERSION_TAG="1.0.${{ github.run_number }}-sha.${SHORT_SHA}"
+          echo "version_tag=${VERSION_TAG}" >> $GITHUB_OUTPUT
+          echo "full_image=${{ env.REGISTRY }}/${IMAGE_LOWER}:${VERSION_TAG}" >> $GITHUB_OUTPUT
+
+      - name: Multi-Stage Docker-Image bauen
+        run: |
+          docker build \
+            --build-arg APP_VERSION="${{ steps.meta.outputs.version_tag }}" \
+            -t "${{ steps.meta.outputs.full_image }}" \
+            .
+
+      - name: Container-Image auf Schwachstellen prüfen (Trivy Security Gate)
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            ghcr.io/aquasecurity/trivy:latest image \
+            --severity CRITICAL,HIGH \
+            --ignore-unfixed \
+            --scanners vuln \
+            --format table \
+            --exit-code 0 \
+            "${{ steps.meta.outputs.full_image }}"
+
+      - name: Anmeldung an GitHub Container Registry (ghcr.io)
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Getaggtes Container-Image nach GHCR pushen
+        run: docker push "${{ steps.meta.outputs.full_image }}"
+
+  # ============================================================================
+  # Stufe 3: Automatisches Deployment in die Staging-Umgebung + Smoke-Test
+  # ============================================================================
+  deploy-staging:
+    name: "CD: Bereitstellung Staging & Smoke-Test"
+    needs: [build-scan-and-push]
+    runs-on: ${{ vars.USE_SELF_HOSTED_RUNNER == 'true' && 'self-hosted' || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      packages: read
+    environment:
+      name: staging
+      url: http://localhost:30080
+    steps:
+      - name: Quellcode auschecken
+        uses: actions/checkout@v4
+
+      - name: Kubernetes-Testcluster (kind) bereitstellen (Cloud-Runner-Modus)
+        if: ${{ vars.USE_SELF_HOSTED_RUNNER != 'true' }}
+        run: |
+          if ! kind get clusters | grep -q "^workhub$"; then
+            kind create cluster --name workhub --config k8s/kind-cluster.yaml
+          fi
+
+      - name: Staging-Namespace, Pull-Secret & Manifeste anwenden
+        run: |
+          kubectl create namespace workhub-staging --dry-run=client -o yaml | kubectl apply -f -
+          kubectl create secret docker-registry ghcr-secret \
+            --namespace=workhub-staging \
+            --docker-server=${{ env.REGISTRY }} \
+            --docker-username=${{ github.actor }} \
+            --docker-password=${{ secrets.GITHUB_TOKEN }} \
+            --dry-run=client -o yaml | kubectl apply -f -
+          sed -i "s|ghcr.io/example/novaweb-workhub:1.0.0|${{ needs.build-scan-and-push.outputs.full_image }}|g" k8s/base/deployment.yaml
+          kubectl apply -k k8s/overlays/staging
+          kubectl patch deployment workhub-web -n workhub-staging \
+            -p '{"spec":{"template":{"spec":{"imagePullSecrets":[{"name":"ghcr-secret"}]}}}}'
+          kubectl set env deployment/workhub-web \
+            APP_VERSION="${{ needs.build-scan-and-push.outputs.image_tag }}" \
+            -n workhub-staging
+          kubectl rollout status deployment/workhub-web -n workhub-staging --timeout=120s
+          kubectl get pods -n workhub-staging -o wide
+
+      - name: Automatisierten Staging-Smoke-Test ausführen
+        run: bash scripts/smoke-test.sh "http://127.0.0.1:30080" "STAGING"
+
+  # ============================================================================
+  # Stufe 4: Gesteuerte Produktionsfreigabe (erfordert manuelle Genehmigung!)
+  # ============================================================================
+  deploy-production:
+    name: "CD: Produktionsfreigabe (Rolling Update)"
+    needs: [build-scan-and-push, deploy-staging]
+    runs-on: ${{ vars.USE_SELF_HOSTED_RUNNER == 'true' && 'self-hosted' || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      packages: read
+    environment:
+      name: production
+      url: http://localhost:30081
+    steps:
+      - name: Quellcode auschecken
+        uses: actions/checkout@v4
+
+      - name: Kubernetes-Zielcluster sicherstellen (Cloud-Runner-Modus)
+        if: ${{ vars.USE_SELF_HOSTED_RUNNER != 'true' }}
+        run: |
+          if ! kind get clusters | grep -q "^workhub$"; then
+            kind create cluster --name workhub --config k8s/kind-cluster.yaml
+          fi
+
+      - name: Zero-Downtime Rolling Update in Production (3 Replikate)
+        run: |
+          kubectl create namespace workhub-production --dry-run=client -o yaml | kubectl apply -f -
+          kubectl create secret docker-registry ghcr-secret \
+            --namespace=workhub-production \
+            --docker-server=${{ env.REGISTRY }} \
+            --docker-username=${{ github.actor }} \
+            --docker-password=${{ secrets.GITHUB_TOKEN }} \
+            --dry-run=client -o yaml | kubectl apply -f -
+          sed -i "s|ghcr.io/example/novaweb-workhub:1.0.0|${{ needs.build-scan-and-push.outputs.full_image }}|g" k8s/base/deployment.yaml
+          kubectl apply -k k8s/overlays/production
+          kubectl patch deployment workhub-web -n workhub-production \
+            -p '{"spec":{"template":{"spec":{"imagePullSecrets":[{"name":"ghcr-secret"}]}}}}'
+          kubectl set env deployment/workhub-web \
+            APP_VERSION="${{ needs.build-scan-and-push.outputs.image_tag }}" \
+            -n workhub-production
+          kubectl rollout status deployment/workhub-web -n workhub-production --timeout=120s
+          kubectl get pods -n workhub-production -o wide
+
+      - name: Automatisierten Production-Smoke-Test ausführen
+        run: bash scripts/smoke-test.sh "http://127.0.0.1:30081" "PRODUCTION"

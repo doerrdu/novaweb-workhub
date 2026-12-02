@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NovaWeb WorkHub – DevOps Demo-Portal - Test</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <span class="brand-logo">NW</span>
+        <div>
+          <h1>NovaWeb WorkHub</h1>
+          <p class="subtitle">Webanwendung für Projekt- &amp; Release-Koordination</p>
+        </div>
+      </div>
+      <div class="telemetry">
+        <span id="env-badge" class="badge badge-dev">LÄDT...</span>
+        <span id="version-pill" class="meta-pill">Version: –</span>
+        <span id="pod-pill" class="meta-pill">Host/Pod: –</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main-content">
+    <section class="kpi-grid" aria-label="Kennzahlen">
+      <article class="kpi-card">
+        <span class="kpi-label">Aufgaben gesamt</span>
+        <strong id="kpi-total" class="kpi-value">0</strong>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Offen</span>
+        <strong id="kpi-open" class="kpi-value">0</strong>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">In Arbeit</span>
+        <strong id="kpi-progress" class="kpi-value">0</strong>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Abschlussquote</span>
+        <strong id="kpi-rate" class="kpi-value">0 %</strong>
+      </article>
+    </section>
+
+    <section class="panel">
+      <h2>Neue Aufgabe erfassen</h2>
+      <form id="create-form" class="task-form">
+        <input
+          id="title-input"
+          type="text"
+          placeholder="z. B. Smoke-Tests in Staging-Pipeline integrieren"
+          maxlength="120"
+          required
+        />
+        <input
+          id="owner-input"
+          type="text"
+          placeholder="Verantwortlich (z. B. QA / DevOps)"
+          maxlength="50"
+        />
+        <select id="priority-input" aria-label="Priorität">
+          <option value="Low">Niedrig</option>
+          <option value="Medium" selected>Mittel</option>
+          <option value="High">Hoch</option>
+        </select>
+        <button type="submit" class="btn-primary">Hinzufügen</button>
+      </form>
+      <p id="form-error" class="error-msg" hidden></p>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <h2>Aktive Aufgabenliste</h2>
+        <button id="refresh-btn" type="button" class="btn-secondary">Aktualisieren</button>
+      </div>
+      <div id="items-list" class="items-list"></div>
+    </section>
+  </main>
+
+  <footer class="container footer">
+    <span>NovaWeb Solutions GmbH (Fallstudie DLBSEPDOCD01_D)</span>
+    <span>Health Probes: <a href="/health/live">/health/live</a> · <a href="/health/ready">/health/ready</a> · <a href="/api/info">/api/info</a></span>
+  </footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+## .NET Build & Test Artefakte
+[Bb]in/
+[Oo]bj/
+[Tt]est[Rr]esults/
+coverage/
+*.trx
+*.coverage
+*.coveragexml
+*.user
+*.suo
+
+## IDE & OS
+.vs/
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store
+
+## Lokale Secrets & Runner
+appsettings.Local.json
+actions-runner/

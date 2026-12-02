@@ -1,0 +1,17 @@
+# Lokaler Multi-Node-Kubernetes-Cluster mit kind (vgl. Kursbuch Lektion 2.4)
+# Erstellen mit: kind create cluster --name workhub --config k8s/kind-cluster.yaml
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      # Staging-Umgebung -> http://localhost:30080
+      - containerPort: 30080
+        hostPort: 30080
+        protocol: TCP
+      # Production-Umgebung -> http://localhost:30081
+      - containerPort: 30081
+        hostPort: 30081
+        protocol: TCP
+  - role: worker
+  - role: worker
